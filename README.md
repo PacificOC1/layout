@@ -34,6 +34,18 @@ Pause, press **LV**, then **Save layout copy**. A new level called "*name* layou
 
 Copies are only made of your own levels (including ones you uploaded and downloaded again), main levels and levels that are **free to copy**. For anything else the mod says so and doesn't save a copy; the layout view still works on them.
 
+## Hitbox copy
+
+Pause, press **LV**, then **Save hitbox copy**. A new level called "*name* hitbox" appears in your created levels. It's the layout copy (same rules, same settings), with one more step: **plain solid blocks are merged**. Blocks next to each other become one scaled block covering exactly the same hitboxes, so the copy has fewer objects. Fewer objects around the player makes each physics step cheaper, which is what makes counts in Frame Window Counter faster.
+
+- A block is merged only if it is a solid block (not a slope, hazard or anything else), in **no group**, has **no settings** besides position, flip, rotation, scale and how it's drawn (colour, Z layer, glow, fade / enter, High Detail), is turned by a multiple of 90 degrees, and its hitbox is centred on it. Anything else stays exactly as it is.
+- Hitbox sizes come from the game: for each object ID, the first object at scale 1 and a right-angle rotation is asked for its hitbox (`GameObject::getObjectRect`). IDs with no such object aren't merged.
+- Merging first joins blocks in a row (same bottom and top, touching or overlapping), then stacks rows with the same left and right. The merged block is the first block it replaces, moved to the middle and scaled to the size. High Detail blocks only merge with each other.
+- **Biggest merged block** (default 4 blocks) limits how long a merged block can be. GD files each object under the area its middle is in, and whether a very long block is still checked when you're near its far end hasn't been tested. If you fall through or clip a merged floor, lower it.
+- The popup says how many blocks were merged into how many.
+
+**Check it plays the same:** count the same section on the layout copy and on the hitbox copy and compare the windows. Merged blocks have no seams between them, which could change a level that relies on a seam.
+
 ## Low detail copy
 
 Pause, press **LV**, then **Save low detail copy**. A new level called "*name* LDM" appears in your created levels. It looks almost exactly like the original but has less to draw, for levels that lag. Colours, triggers and every gameplay object stay as they are.
@@ -75,6 +87,7 @@ The same copy rules apply as for layout copies: your own levels, main levels and
 | Leave out alpha and fade triggers | on | For copies only. |
 | Leave out unused triggers | on | For copies only. |
 | Merge stacked duplicates | on | For copies only. |
+| Biggest merged block | 4 | Hitbox copy: how many blocks long a merged block may be. |
 | Method | Remove | Low detail copy: remove low value decoration, or mark it High Detail for GD's Low Detail Mode. |
 | Already high detail / Never visible / Stacked duplicates / Tiny decoration | on | What counts as low value in low detail copies. |
 | Particle objects | Halve | Keep, halve or remove particle objects in low detail copies. |
@@ -94,6 +107,7 @@ The same copy rules apply as for layout copies: your own levels, main levels and
 ## Known limits
 
 - **Low detail copy, untested in-game too.** Particle data is edited by position (field 0 max particles, field 4 emission, from the 2.2 property list). With *Mark as High Detail*, whether GD's Low Detail Mode also skips marked shader triggers hasn't been checked. Objects whose sprite blends on its own, not through its colour channel, could in theory be merged as duplicates; none are known.
+- **Hitbox copy, untested in-game.** Not yet checked: that the hitbox sizes read from the game are right for every ID, that GD collides with long scaled blocks the same as with the blocks they replace, and how many objects it saves on real levels.
 - **Untested in-game.** It compiles cleanly against the 2.2081 Windows headers and the copy logic passes its unit tests, but it hasn't been run in GD yet.
 - **Level-specific visuals.** A few effects aren't covered: screen shake, the orb/pad ring effects, the player's own trail and particles, and the level-start effects.
 - **Changing *Hide No Touch* mid-level** won't re-show objects it already hid; re-open the level.

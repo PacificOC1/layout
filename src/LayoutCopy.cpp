@@ -1,5 +1,9 @@
 #include "LayoutCopy.hpp"
 
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include "LevelString.hpp"
@@ -115,7 +119,175 @@ std::string dedupeKey(std::string const& written) {
     return kv.join();
 }
 
+// --- Hitbox copy ---------------------------------------------------------
+
+constexpr float kEps = 0.01f;
+
+// Keys a plain solid block may have and still be merged: position, flip,
+// rotation, scale, and keys that only change how it's drawn or edited.
+// Anything else (groups, Dynamic, ice / non-stick and every other setting
+// we don't know) keeps the block as it is.
+bool mergeableKey(std::string const& k) {
+    static constexpr char const* keys[] = {
+        "1",   // id
+        "2",   // x
+        "3",   // y
+        "4",   // flip x
+        "5",   // flip y
+        "6",   // rotation
+        "20",  // editor layer
+        "61",  // editor layer 2
+        "21",  // main colour channel
+        "22",  // detail colour channel
+        "24",  // z layer
+        "25",  // z order
+        "32",  // scale
+        "128", // scale x
+        "129", // scale y
+        "131", // rotation x (warp)
+        "132", // rotation y (warp)
+        "64",  // don't fade
+        "67",  // don't enter
+        "96",  // no glow
+        "103", // high detail
+        "155", "156",
+        "507", // no particles
+    };
+    for (auto key : keys) {
+        if (k == key) return true;
+    }
+    return false;
+}
+
+float wrapDegrees(float r) {
+    float m = std::fmod(r, 360.f);
+    return m < 0 ? m + 360.f : m;
+}
+
+// The world hitbox of a block that can be merged, or false.
+bool solidBox(KeyValues const& kv, ObjectInfo const& in, Box& box, std::string& classKey) {
+    if (!in.known || !in.solid || in.slope || in.hazard || !in.hitboxKnown || !in.hitboxCentred) return false;
+    if (in.hitboxWidth <= kEps || in.hitboxHeight <= kEps) return false;
+    float x = 0, y = 0, rot = 0, scale = 1, sx = 1, sy = 1;
+    bool hasScaleX = false, hasScaleY = false, hasRotX = false, hasRotY = false;
+    float rotX = 0, rotY = 0;
+    bool highDetail = false;
+    for (auto const& [k, v] : kv.items) {
+        if (!mergeableKey(k)) return false;
+        if (k == "2") x = toFloat(v);
+        else if (k == "3") y = toFloat(v);
+        else if (k == "6") rot = toFloat(v);
+        else if (k == "32") scale = toFloat(v, 1.f);
+        else if (k == "128") { sx = toFloat(v, 1.f); hasScaleX = true; }
+        else if (k == "129") { sy = toFloat(v, 1.f); hasScaleY = true; }
+        else if (k == "131") { rotX = toFloat(v); hasRotX = true; }
+        else if (k == "132") { rotY = toFloat(v); hasRotY = true; }
+        else if (k == "103") highDetail = isTrue(v);
+    }
+    if (!hasScaleX) sx = scale;
+    if (!hasScaleY) sy = scale;
+    if (hasRotX || hasRotY) {
+        // Warped (skewed) objects have different X and Y rotations.
+        if (hasRotX != hasRotY || std::fabs(rotX - rotY) > kEps) return false;
+        rot = rotX;
+    }
+    float r = wrapDegrees(rot);
+    float quarter = std::round(r / 90.f);
+    if (std::fabs(r - quarter * 90.f) > kEps) return false; // only right angles have an axis-aligned hitbox
+    sx = std::fabs(sx);
+    sy = std::fabs(sy);
+    if (sx <= kEps || sy <= kEps) return false;
+    float w = in.hitboxWidth * sx;
+    float h = in.hitboxHeight * sy;
+    if (static_cast<int>(quarter) % 2 == 1) std::swap(w, h);
+    box = {x - w / 2, y - h / 2, x + w / 2, y + h / 2};
+    classKey = highDetail ? "hd" : "";
+    return true;
+}
+
+std::string number(float v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.4f", v);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    if (s == "-0") s = "0";
+    return s;
+}
+
+// One scaled block covering `box`, made from the first block it replaces.
+std::string mergedObject(std::string const& firstWritten, ObjectInfo const& firstInfo, Box const& box) {
+    auto kv = KeyValues::parse(firstWritten);
+    kv.removeIf([](std::string const& k) {
+        return k == "4" || k == "5" || k == "6" || k == "32" || k == "128" || k == "129" || k == "131" ||
+            k == "132";
+    });
+    float w = box.x1 - box.x0;
+    float h = box.y1 - box.y0;
+    kv.set("2", number((box.x0 + box.x1) / 2));
+    kv.set("3", number((box.y0 + box.y1) / 2));
+    kv.set("128", number(w / firstInfo.hitboxWidth));
+    kv.set("129", number(h / firstInfo.hitboxHeight));
+    return kv.join();
+}
+
 } // namespace
+
+std::vector<MergedBox> mergeBoxes(std::vector<Box> const& boxes, float maxSize) {
+    // Edges are compared on a 0.01 unit grid, so sorting is exact and
+    // positions written with a few decimals still line up.
+    auto q = [](float v) { return std::llround(static_cast<double>(v) * 100.0); };
+
+    // Rows: same bottom and top, touching or overlapping left to right.
+    std::vector<size_t> order(boxes.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        auto const& p = boxes[a];
+        auto const& r = boxes[b];
+        return std::tuple(q(p.y0), q(p.y1), q(p.x0), a) < std::tuple(q(r.y0), q(r.y1), q(r.x0), b);
+    });
+    std::vector<MergedBox> rows;
+    for (size_t i : order) {
+        auto const& b = boxes[i];
+        if (!rows.empty()) {
+            auto& cur = rows.back();
+            float right = std::max(cur.box.x1, b.x1);
+            if (q(cur.box.y0) == q(b.y0) && q(cur.box.y1) == q(b.y1) && q(b.x0) <= q(cur.box.x1) &&
+                right - cur.box.x0 <= maxSize + kEps) {
+                cur.box.x1 = right;
+                cur.members.push_back(i);
+                continue;
+            }
+        }
+        rows.push_back({b, {i}});
+    }
+
+    // Columns: rows with the same left and right, touching or overlapping
+    // bottom to top.
+    std::sort(rows.begin(), rows.end(), [&](MergedBox const& p, MergedBox const& r) {
+        return std::tuple(q(p.box.x0), q(p.box.x1), q(p.box.y0), p.members.front()) <
+            std::tuple(q(r.box.x0), q(r.box.x1), q(r.box.y0), r.members.front());
+    });
+    std::vector<MergedBox> out;
+    for (auto& r : rows) {
+        if (!out.empty()) {
+            auto& cur = out.back();
+            float top = std::max(cur.box.y1, r.box.y1);
+            if (q(cur.box.x0) == q(r.box.x0) && q(cur.box.x1) == q(r.box.x1) && q(r.box.y0) <= q(cur.box.y1) &&
+                top - cur.box.y0 <= maxSize + kEps) {
+                cur.box.y1 = top;
+                cur.members.insert(cur.members.end(), r.members.begin(), r.members.end());
+                continue;
+            }
+        }
+        out.push_back(std::move(r));
+    }
+    for (auto& m : out) std::sort(m.members.begin(), m.members.end());
+    std::sort(out.begin(), out.end(), [](MergedBox const& p, MergedBox const& r) {
+        return p.members.front() < r.members.front();
+    });
+    return out;
+}
 
 bool isVisualTriggerID(int id) {
     if (id >= 2904 && id <= 2924) return true; // shader triggers
@@ -305,6 +477,14 @@ std::string makeLayoutString(std::string const& levelString, Classifier const& c
     // a level with half a million blocks doesn't keep a second copy of them;
     // a hash match is confirmed by comparing the real keys.
     std::unordered_map<size_t, size_t> seen;
+    // Hitbox copy: plain solid blocks by class (High Detail or not), merged
+    // after everything else is written.
+    struct SolidClass {
+        std::vector<Box> boxes;
+        std::vector<size_t> objects; // index into objs
+        std::vector<std::string> written;
+    };
+    std::map<std::string, SolidClass> solids;
     for (size_t i = 0; i < objs.size(); ++i) {
         auto& o = objs[i];
         if (!o.keep) {
@@ -331,10 +511,38 @@ std::string makeLayoutString(std::string const& levelString, Classifier const& c
                 }
             }
         }
+        if (opts.mergeSolids && o.kind == Kind::Object) {
+            Box box;
+            std::string classKey;
+            if (solidBox(KeyValues::parse(written), in, box, classKey)) {
+                auto& cls = solids[classKey];
+                cls.boxes.push_back(box);
+                cls.objects.push_back(i);
+                cls.written.push_back(std::move(written));
+                continue;
+            }
+        }
         ++st.kept;
         if (o.kind == Kind::Droppable) ++st.anchors;
         out += written;
         out += ';';
+    }
+
+    // Hitbox copy: the plain solid blocks, as few scaled blocks as cover the
+    // same hitboxes.
+    for (auto& [key, cls] : solids) {
+        for (auto const& m : mergeBoxes(cls.boxes, opts.maxMergeSize)) {
+            size_t first = m.members.front();
+            ++st.kept;
+            if (m.members.size() == 1) {
+                out += cls.written[first];
+            } else {
+                st.mergedSolids += static_cast<int>(m.members.size());
+                ++st.mergedBlocks;
+                out += mergedObject(cls.written[first], info(objs[cls.objects[first]].id), m.box);
+            }
+            out += ';';
+        }
     }
     return out;
 }

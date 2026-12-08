@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace layout {
 
@@ -26,6 +27,14 @@ struct ObjectInfo {
     bool particle = false;     // ParticleGameObject (custom and built-in particle objects)
     int mainChannel = 0;       // default colour channel of its base sprite (0: unknown)
     int detailChannel = -1;    // default colour channel of its detail sprite (-1: has none)
+    bool slope = false;        // GameObjectType::Slope (never merged)
+    // Its hitbox at scale 1, rotation 0, read from the game (GameObject::
+    // getObjectRect). Only hitboxes centred on the object are used by the
+    // hitbox copy, so the offset isn't kept.
+    bool hitboxKnown = false;
+    bool hitboxCentred = false;
+    float hitboxWidth = 0.f;
+    float hitboxHeight = 0.f;
 };
 
 using Classifier = std::function<ObjectInfo(int id)>;
@@ -37,6 +46,11 @@ struct CopyOptions {
     bool dropUnusedTriggers = true; // move, spawn, toggle... triggers whose target group is empty
     bool dropDuplicates = true;     // exact copies of a block, spike or slope stacked on each other
     bool dropGlow = true;           // sets No Glow (96) on what's kept
+    // Hitbox copy: plain solid blocks (no groups, no special settings, a
+    // centred hitbox, rotated by a multiple of 90) are replaced by as few
+    // scaled blocks as cover the same hitboxes. Off for the layout copy.
+    bool mergeSolids = false;
+    float maxMergeSize = 120.f;     // largest side of a merged block, in units (30 = one block)
     Rgb background{40, 40, 40};
     Rgb ground{25, 25, 25};
     Rgb line{255, 255, 255};
@@ -59,6 +73,8 @@ struct CopyStats {
     int droppedTriggers = 0; // visual, alpha and fade triggers
     int droppedUnused = 0;   // triggers that targeted an empty group
     int droppedDuplicates = 0;
+    int mergedSolids = 0;   // hitbox copy: solid blocks replaced by merged blocks
+    int mergedBlocks = 0;   // hitbox copy: blocks written in their place
 };
 
 // Purely visual triggers that aren't flagged as colour triggers.
@@ -82,5 +98,21 @@ std::string makeLayoutString(std::string const& levelString, Classifier const& c
 std::string copyLevelName(std::string const& original, std::string const& suffix);
 
 std::string layoutLevelName(std::string const& original);
+
+// One solid hitbox, as an axis-aligned rectangle (x0 < x1, y0 < y1).
+struct Box {
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
+// Covers exactly the union of `boxes` with fewer boxes: first joins boxes in
+// the same row (same bottom and top) that touch or overlap, then joins the
+// results in the same column (same left and right). No result is longer than
+// `maxSize` on either side unless an input already was. The union never
+// changes. Each result lists the inputs it covers in `members`.
+struct MergedBox {
+    Box box;
+    std::vector<size_t> members;
+};
+std::vector<MergedBox> mergeBoxes(std::vector<Box> const& boxes, float maxSize);
 
 } // namespace layout

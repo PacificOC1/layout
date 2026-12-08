@@ -9,6 +9,7 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/utils/base64.hpp>
 
+#include <cmath>
 #include <memory>
 #include <unordered_map>
 
@@ -332,10 +333,40 @@ layout::ObjectInfo infoFor(GameObject* obj) {
     info.colorTrigger = obj->m_isColorTrigger;
     info.hazard = isHazard(obj);
     info.solid = obj->m_objectType == GameObjectType::Solid || obj->m_objectType == GameObjectType::Slope;
+    info.slope = obj->m_objectType == GameObjectType::Slope;
     info.particle = typeinfo_cast<ParticleGameObject*>(obj) != nullptr;
     if (obj->m_baseColor) info.mainChannel = obj->m_baseColor->m_defaultColorID;
     info.detailChannel = obj->m_detailColor ? obj->m_detailColor->m_defaultColorID : -1;
     return info;
+}
+
+// Reads an object's hitbox size the way GD uses it (GameObject::getObjectRect)
+// into `info`. Only objects at scale 1 and turned by a multiple of 90 degrees
+// are used, so the rect is the plain hitbox; returns false for others. The
+// hitbox counts as centred when the rect's middle is on the object's
+// position (GD's own position or the node's; some objects offset their box).
+bool readHitbox(GameObject* obj, layout::ObjectInfo& info) {
+    if (std::fabs(std::fabs(obj->getScaleX()) - 1.f) > 0.001f) return false;
+    if (std::fabs(std::fabs(obj->getScaleY()) - 1.f) > 0.001f) return false;
+    float r = std::fmod(obj->getObjectRotation(), 360.f);
+    if (r < 0) r += 360.f;
+    float quarter = std::round(r / 90.f);
+    if (std::fabs(r - quarter * 90.f) > 0.01f) return false;
+    auto const& rect = obj->getObjectRect();
+    float w = rect.size.width;
+    float h = rect.size.height;
+    if (w <= 0.01f || h <= 0.01f) return false;
+    if (static_cast<int>(quarter) % 2 == 1) std::swap(w, h);
+    auto centredOn = [&](float x, float y) {
+        return std::fabs(rect.getMidX() - x) < 0.05f && std::fabs(rect.getMidY() - y) < 0.05f;
+    };
+    auto node = obj->getPosition();
+    info.hitboxKnown = true;
+    info.hitboxCentred = centredOn(static_cast<float>(obj->m_positionX), static_cast<float>(obj->m_positionY)) ||
+        centredOn(node.x, node.y);
+    info.hitboxWidth = w;
+    info.hitboxHeight = h;
+    return true;
 }
 
 // Your own level, uploaded and downloaded again (so it's no longer an
@@ -393,22 +424,50 @@ std::string readLevel(PlayLayer* pl, std::string& raw) {
 // when a level's first saw of an ID had No Touch, every saw with that ID was
 // left out (v0.3.0 and before, seen on ID 678). IDs that aren't loaded here
 // (low detail mode skips some) get a throwaway object to ask.
+//
+// Hitboxes (for the hitbox copy) come from the first object of each ID at
+// scale 1 and a right-angle rotation, whatever its flags. IDs with none of
+// those have no known hitbox, so their blocks are never merged.
 layout::Classifier classifierFor(PlayLayer* pl) {
     auto known = std::make_shared<std::unordered_map<int, layout::ObjectInfo>>();
     auto noTouchOnly = std::make_shared<std::unordered_map<int, layout::ObjectInfo>>();
+    auto hitboxes = std::make_shared<std::unordered_map<int, layout::ObjectInfo>>();
     for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
-        if (!obj || known->contains(obj->m_objectID)) continue;
+        if (!obj) continue;
+        if (!hitboxes->contains(obj->m_objectID)) {
+            layout::ObjectInfo hit;
+            if (readHitbox(obj, hit)) hitboxes->emplace(obj->m_objectID, hit);
+        }
+        if (known->contains(obj->m_objectID)) continue;
         if (obj->m_isNoTouch || obj->m_isPassable) {
             noTouchOnly->try_emplace(obj->m_objectID, infoFor(obj));
             continue;
         }
         known->emplace(obj->m_objectID, infoFor(obj));
     }
-    return [known, noTouchOnly](int id) -> layout::ObjectInfo {
-        if (auto it = known->find(id); it != known->end()) return it->second;
-        if (auto it = noTouchOnly->find(id); it != noTouchOnly->end()) return it->second;
-        if (auto obj = GameObject::createWithKey(id)) return infoFor(obj);
-        return {};
+    return [known, noTouchOnly, hitboxes](int id) -> layout::ObjectInfo {
+        layout::ObjectInfo info;
+        auto fromLevel = known->find(id);
+        auto fromNoTouch = noTouchOnly->find(id);
+        if (fromLevel != known->end()) {
+            info = fromLevel->second;
+        } else if (fromNoTouch != noTouchOnly->end()) {
+            info = fromNoTouch->second;
+        } else {
+            auto obj = GameObject::createWithKey(id);
+            if (!obj) return {};
+            info = infoFor(obj);
+            readHitbox(obj, info);
+            return info;
+        }
+        auto hit = hitboxes->find(id);
+        if (hit != hitboxes->end()) {
+            info.hitboxKnown = hit->second.hitboxKnown;
+            info.hitboxCentred = hit->second.hitboxCentred;
+            info.hitboxWidth = hit->second.hitboxWidth;
+            info.hitboxHeight = hit->second.hitboxHeight;
+        }
+        return info;
     };
 }
 
@@ -432,11 +491,7 @@ GJGameLevel* saveAsNewLevel(GJGameLevel* level, std::string const& levelString, 
     return copy;
 }
 
-// Returns a message for the popup.
-std::string saveLayoutCopy(PlayLayer* pl) {
-    std::string raw;
-    if (auto error = readLevel(pl, raw); !error.empty()) return error;
-
+layout::CopyOptions layoutOptions() {
     auto mod = Mod::get();
     layout::CopyOptions opts;
     opts.dropNoTouch = mod->getSettingValue<bool>("hide-no-touch");
@@ -451,20 +506,15 @@ std::string saveLayoutCopy(PlayLayer* pl) {
     opts.main = rgb(s_colours.main);
     opts.detail = rgb(s_colours.detail);
     opts.hazard = rgb(s_colours.hazard);
+    return opts;
+}
 
-    layout::CopyStats stats;
-    auto result = layout::makeLayoutString(raw, classifierFor(pl), opts, &stats);
-    if (result.empty()) return "Couldn't read this level's data.";
-
-    auto copy = saveAsNewLevel(pl->m_level, result, " layout", "Layout of ");
-    if (!copy) return "GD couldn't create a new level.";
-
+std::string layoutStatsText(layout::CopyStats const& stats) {
     auto message = fmt::format(
-        "Saved <cy>{}</c> to your created levels.\n"
         "Kept <cg>{}</c> of {} objects. Left out {} decoration, {} no-touch/passable, "
         "{} visual triggers, {} unused triggers and {} stacked duplicates.",
-        std::string(copy->m_levelName), stats.kept, stats.total, stats.droppedDecoration,
-        stats.droppedNoTouch, stats.droppedTriggers, stats.droppedUnused, stats.droppedDuplicates
+        stats.kept, stats.total, stats.droppedDecoration, stats.droppedNoTouch, stats.droppedTriggers,
+        stats.droppedUnused, stats.droppedDuplicates
     );
     if (stats.anchors > 0) {
         message += fmt::format(
@@ -473,6 +523,46 @@ std::string saveLayoutCopy(PlayLayer* pl) {
         );
     }
     return message;
+}
+
+// Returns a message for the popup.
+std::string saveLayoutCopy(PlayLayer* pl) {
+    std::string raw;
+    if (auto error = readLevel(pl, raw); !error.empty()) return error;
+
+    layout::CopyStats stats;
+    auto result = layout::makeLayoutString(raw, classifierFor(pl), layoutOptions(), &stats);
+    if (result.empty()) return "Couldn't read this level's data.";
+
+    auto copy = saveAsNewLevel(pl->m_level, result, " layout", "Layout of ");
+    if (!copy) return "GD couldn't create a new level.";
+
+    return fmt::format("Saved <cy>{}</c> to your created levels.\n", std::string(copy->m_levelName)) +
+        layoutStatsText(stats);
+}
+
+// The layout copy, with plain solid blocks merged into as few scaled blocks
+// as cover the same hitboxes. Returns a message for the popup.
+std::string saveHitboxCopy(PlayLayer* pl) {
+    std::string raw;
+    if (auto error = readLevel(pl, raw); !error.empty()) return error;
+
+    auto opts = layoutOptions();
+    opts.mergeSolids = true;
+    opts.maxMergeSize = 30.f * static_cast<float>(Mod::get()->getSettingValue<int64_t>("hitbox-max-size"));
+
+    layout::CopyStats stats;
+    auto result = layout::makeLayoutString(raw, classifierFor(pl), opts, &stats);
+    if (result.empty()) return "Couldn't read this level's data.";
+
+    auto copy = saveAsNewLevel(pl->m_level, result, " hitbox", "Hitbox copy of ");
+    if (!copy) return "GD couldn't create a new level.";
+
+    return fmt::format(
+        "Saved <cy>{}</c> to your created levels.\n"
+        "Merged <cg>{}</c> solid blocks into <cg>{}</c>.\n",
+        std::string(copy->m_levelName), stats.mergedSolids, stats.mergedBlocks
+    ) + layoutStatsText(stats);
 }
 
 // Returns a message for the popup.
@@ -533,7 +623,7 @@ protected:
     CCMenuItemToggler* m_toggle = nullptr;
 
     bool init() {
-        if (!Popup::init(280.f, 230.f)) return false;
+        if (!Popup::init(300.f, 285.f)) return false;
         this->setTitle("Layout View");
 
         auto size = m_mainLayer->getContentSize();
@@ -575,6 +665,17 @@ protected:
         detailHint->setPosition({size.width / 2, size.height - 188.f});
         m_mainLayer->addChild(detailHint);
 
+        auto hitboxSprite = ButtonSprite::create("Save hitbox copy", "goldFont.fnt", "GJ_button_03.png", 0.8f);
+        hitboxSprite->setScale(0.85f);
+        auto hitboxButton = CCMenuItemSpriteExtra::create(hitboxSprite, this, menu_selector(LayoutPopup::onHitbox));
+        hitboxButton->setPosition({size.width / 2, size.height - 218.f});
+        menu->addChild(hitboxButton);
+
+        auto hitboxHint = CCLabelBMFont::create("A layout copy with solid blocks merged: fewer objects.", "chatFont.fnt");
+        hitboxHint->setScale(0.6f);
+        hitboxHint->setPosition({size.width / 2, size.height - 243.f});
+        m_mainLayer->addChild(hitboxHint);
+
         auto settingsSprite = ButtonSprite::create("Settings", "goldFont.fnt", "GJ_button_04.png", 0.8f);
         settingsSprite->setScale(0.7f);
         auto settingsButton = CCMenuItemSpriteExtra::create(settingsSprite, this, menu_selector(LayoutPopup::onSettings));
@@ -598,6 +699,11 @@ protected:
     void onLowDetail(CCObject*) {
         auto message = lv::saveLowDetailCopy(PlayLayer::get());
         FLAlertLayer::create(nullptr, "Low detail copy", message, "OK", nullptr, 360.f)->show();
+    }
+
+    void onHitbox(CCObject*) {
+        auto message = lv::saveHitboxCopy(PlayLayer::get());
+        FLAlertLayer::create(nullptr, "Hitbox copy", message, "OK", nullptr, 360.f)->show();
     }
 
     void onSettings(CCObject*) {

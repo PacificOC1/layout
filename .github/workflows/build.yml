@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unit-test the layout and low detail copies
+      - name: Unit-test the layout, hitbox and low detail copies
         run: |
           g++ -std=c++23 -Wall -Wextra -Werror -o copy_test test/copy_test.cpp src/LayoutCopy.cpp
           ./copy_test

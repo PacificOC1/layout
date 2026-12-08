@@ -1,3 +1,9 @@
+# v0.4.0
+- **Hitbox copy**: **Save hitbox copy** in the LV popup saves "*name* hitbox": the layout copy with plain solid blocks merged into as few scaled blocks as cover the same hitboxes, so it has fewer objects. Meant to make Frame Window Counter counts faster, since each physics step costs more with more objects around the player.
+- Only ungrouped solid blocks with no special settings, a centred hitbox and a right-angle rotation are merged; everything else is copied as before. Hitbox sizes are read from the game's own objects.
+- New setting **Biggest merged block** (default 4 blocks).
+- Includes v0.3.3's spawn group fix.
+
 # v0.3.3
 - **Fix: in some copies you spawned on the floor, below the whole level.** Levels can set a **Spawn Group** in their level settings, and the player starts at the object in that group. That object is often a hidden decoration object, so layout copies dropped it and GD started you at the default spot instead (seen on "NOMAD layout", spawn group 33: you started about 600 units under the level, with nothing on screen). Copies now always keep the spawn group's objects, hidden. Low detail copies never remove them or mark them High Detail. Copies made before this have the same problem if the original uses a spawn group: make them again.
 

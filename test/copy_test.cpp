@@ -270,6 +270,178 @@ int main() {
         CHECK(s3.anchors == 0);
     }
 
+    // Hitbox copy: plain solid blocks merged into scaled blocks.
+    {
+        // 1, 2: full 30x30 blocks. 40: a 30x14 slab. 77: a block whose hitbox
+        // isn't centred. 289: slope. 8: spike. 5: solid with no hitbox known.
+        Classifier hcls = [](int id) {
+            ObjectInfo i;
+            i.known = true;
+            switch (id) {
+                case 1: case 2: case 77:
+                    i.solid = true; i.hitboxKnown = true; i.hitboxCentred = id != 77;
+                    i.hitboxWidth = 30; i.hitboxHeight = 30;
+                    break;
+                case 40:
+                    i.solid = true; i.hitboxKnown = true; i.hitboxCentred = true;
+                    i.hitboxWidth = 30; i.hitboxHeight = 14;
+                    break;
+                case 5: i.solid = true; break;
+                case 289: i.solid = true; i.slope = true; i.hitboxKnown = true; i.hitboxCentred = true;
+                    i.hitboxWidth = 30; i.hitboxHeight = 30; break;
+                case 8: i.hazard = true; break;
+                case 901: i.trigger = true; break;
+            }
+            return i;
+        };
+        CopyOptions h;
+        h.mergeSolids = true;
+        h.maxMergeSize = 120;
+        auto run = [&](std::string body, CopyStats& s) {
+            return objects(makeLayoutString("kA13,0;" + body, hcls, h, &s));
+        };
+
+        // A row of three: one block, 3 wide, in the middle.
+        {
+            CopyStats s;
+            auto o = run("1,1,2,15,3,15;1,1,2,45,3,15;1,2,2,75,3,15;", s);
+            CHECK(o == "1,1,2,45,3,15,21,998,22,999,96,1,128,3,129,1;");
+            CHECK(s.mergedSolids == 3 && s.mergedBlocks == 1 && s.kept == 1 && s.total == 3);
+        }
+        // A 2x2 square: one block, scaled 2 by 2.
+        {
+            CopyStats s;
+            auto o = run("1,1,2,15,3,15;1,1,2,45,3,15;1,1,2,15,3,45;1,1,2,45,3,45;", s);
+            CHECK(o == "1,1,2,30,3,30,21,998,22,999,96,1,128,2,129,2;");
+            CHECK(s.mergedBlocks == 1 && s.kept == 1);
+        }
+        // Ten in a row with a 4 block limit: 4 + 4 + 2.
+        {
+            CopyStats s;
+            std::string body;
+            for (int i = 0; i < 10; ++i) body += "1,1,2," + std::to_string(15 + 30 * i) + ",3,15;";
+            auto o = run(body, s);
+            CHECK(has(o, "1,1,2,60,3,15,21,998,22,999,96,1,128,4,129,1;"));
+            CHECK(has(o, "1,1,2,180,3,15,21,998,22,999,96,1,128,4,129,1;"));
+            CHECK(has(o, "1,1,2,270,3,15,21,998,22,999,96,1,128,2,129,1;"));
+            CHECK(s.kept == 3 && s.mergedSolids == 10);
+        }
+        // A gap stops a merge; a block on its own is written unchanged.
+        {
+            CopyStats s;
+            auto o = run("1,1,2,15,3,15;1,1,2,105,3,15,24,3;", s);
+            CHECK(o == "1,1,2,15,3,15,21,998,22,999,96,1;1,1,2,105,3,15,24,3,21,998,22,999,96,1;");
+            CHECK(s.mergedBlocks == 0 && s.kept == 2);
+        }
+        // Slabs keep their own height: two side by side are 60 x 14.
+        {
+            CopyStats s;
+            auto o = run("1,40,2,15,3,22;1,40,2,45,3,22;", s);
+            CHECK(o == "1,40,2,30,3,22,21,998,22,999,96,1,128,2,129,1;");
+        }
+        // Rotated by 90 and scaled: hitbox turns with it. A 2x1 block turned
+        // 90 is 30 wide, 60 tall, and stacks on a plain block below it.
+        {
+            CopyStats s;
+            auto o = run("1,1,2,15,3,15;1,1,2,15,3,60,6,90,128,2;", s);
+            CHECK(o == "1,1,2,15,3,45,21,998,22,999,96,1,128,1,129,3;");
+        }
+        // Never merged: groups, slopes, spikes, 45 degree rotation, warped,
+        // unknown keys, off-centre or unknown hitboxes. Each stays as it is.
+        {
+            CopyStats s;
+            auto o = run(
+                "1,1,2,15,3,15;"
+                "1,1,2,45,3,15,57,4;"      // in a group
+                "1,289,2,75,3,15;"         // slope
+                "1,8,2,105,3,15;"          // spike
+                "1,1,2,135,3,15,6,45;"     // 45 degrees
+                "1,1,2,165,3,15,131,10,132,20;" // warped
+                "1,1,2,195,3,15,495,1;"    // a setting we don't know
+                "1,77,2,225,3,15;"         // hitbox not centred
+                "1,5,2,255,3,15;"          // hitbox unknown
+                "1,901,2,300,3,300,51,4;", // keeps group 4
+                s);
+            CHECK(s.mergedBlocks == 0);
+            CHECK(s.kept == 10);
+            CHECK(has(o, "1,1,2,45,3,15,57,4,"));
+            CHECK(has(o, "1,1,2,135,3,15,6,45,"));
+            CHECK(has(o, "1,1,2,195,3,15,495,1,"));
+        }
+        // High Detail blocks merge only with each other.
+        {
+            CopyStats s;
+            auto o = run("1,1,2,15,3,15;1,1,2,45,3,15,103,1;1,1,2,75,3,15,103,1;", s);
+            CHECK(has(o, "1,1,2,15,3,15,21,998,22,999,96,1;"));
+            CHECK(has(o, "1,1,2,60,3,15,103,1,21,998,22,999,96,1,128,2,129,1;"));
+            CHECK(s.kept == 2);
+        }
+        // Off: the layout copy never merges.
+        {
+            CopyStats s;
+            CopyOptions plain;
+            auto o = objects(makeLayoutString("kA13,0;1,1,2,15,3,15;1,1,2,45,3,15;", hcls, plain, &s));
+            CHECK(s.kept == 2 && s.mergedBlocks == 0);
+        }
+    }
+
+    // mergeBoxes on its own: the union never changes.
+    {
+        std::vector<Box> boxes = {
+            {0, 0, 30, 30}, {30, 0, 60, 30}, {0, 30, 30, 60}, {30, 30, 60, 60}, // 2x2
+            {10, 0, 20, 30},                                                    // inside the first
+            {100, 0, 130, 14},                                                  // slab apart
+            {0, 200, 400, 230},                                                 // already longer than the limit
+        };
+        auto merged = mergeBoxes(boxes, 120);
+        CHECK(merged.size() == 3);
+        size_t members = 0;
+        for (auto& m : merged) members += m.members.size();
+        CHECK(members == boxes.size());
+        CHECK(merged[0].box.x0 == 0 && merged[0].box.y0 == 0 && merged[0].box.x1 == 60 && merged[0].box.y1 == 60);
+        CHECK(merged[0].members.size() == 5);
+    }
+
+    // mergeBoxes on random block grids: same cells covered, nothing past the
+    // limit, every input used once.
+    {
+        unsigned seed = 12345;
+        auto rnd = [&]() { return seed = seed * 1103515245u + 12345u, (seed >> 16) & 0x7fff; };
+        int bad = 0;
+        for (int trial = 0; trial < 300; ++trial) {
+            constexpr int N = 16;
+            bool in[N][N] = {};
+            std::vector<Box> boxes;
+            int count = 20 + static_cast<int>(rnd() % 200);
+            for (int k = 0; k < count; ++k) {
+                int cx = static_cast<int>(rnd() % N), cy = static_cast<int>(rnd() % N);
+                in[cx][cy] = true;
+                boxes.push_back({cx * 30.f, cy * 30.f, cx * 30.f + 30.f, cy * 30.f + 30.f});
+            }
+            float limit = 30.f * static_cast<float>(1 + rnd() % 6);
+            auto merged = mergeBoxes(boxes, limit);
+            bool out[N][N] = {};
+            size_t members = 0;
+            for (auto& m : merged) {
+                members += m.members.size();
+                if (m.box.x1 - m.box.x0 > limit + 0.01f || m.box.y1 - m.box.y0 > limit + 0.01f) ++bad;
+                for (int x = 0; x < N; ++x) {
+                    for (int y = 0; y < N; ++y) {
+                        float mx = x * 30.f + 15.f, my = y * 30.f + 15.f;
+                        if (mx > m.box.x0 && mx < m.box.x1 && my > m.box.y0 && my < m.box.y1) out[x][y] = true;
+                    }
+                }
+            }
+            if (members != boxes.size()) ++bad;
+            for (int x = 0; x < N; ++x) {
+                for (int y = 0; y < N; ++y) {
+                    if (in[x][y] != out[x][y]) ++bad;
+                }
+            }
+        }
+        CHECK(bad == 0);
+    }
+
     // Bad input.
     CHECK(makeLayoutString("", cls, opts).empty());
     CHECK(makeLayoutString("1,1,2,3;", cls, opts).empty());
@@ -281,6 +453,7 @@ int main() {
     CHECK(layoutLevelName("Twelve chars").size() <= 20);
     CHECK(layoutLevelName("") == "Level layout");
     CHECK(layoutLevelName("ABCDEFGHIJKL M") == "ABCDEFGHIJKL layout"); // trailing space trimmed
+    CHECK(copyLevelName("Stereo Madness", " hitbox") == "Stereo Madnes hitbox");
 
     // Visual trigger IDs.
     CHECK(isVisualTriggerID(2904) && isVisualTriggerID(2924) && !isVisualTriggerID(2925));
