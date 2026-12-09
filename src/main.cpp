@@ -261,13 +261,14 @@ class $modify(LVParticleGameObject, ParticleGameObject) {
 // The level
 
 class $modify(LVPlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    // GD 2.2091 dropped init's useReplay argument.
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         lv::loadSettings();
         lv::s_layer = this;
         lv::s_on = lv::enabledSetting();
         lv::s_backdrop = nullptr;
         lv::s_inInit = true;
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) {
+        if (!PlayLayer::init(level, dontCreateObjects)) {
             lv::s_inInit = false;
             lv::s_layer = nullptr;
             lv::s_on = false;
@@ -402,9 +403,11 @@ std::string readLevel(PlayLayer* pl, std::string& raw) {
     if (!copyAllowed(level, why)) return why;
 
     std::string data = level->m_levelString;
+#ifndef GEODE_IS_IOS // LevelTools::getLevel has no iOS address in the 2.2091 bindings
     if (data.empty() && level->m_levelType == GJLevelType::Main) {
         if (auto full = LevelTools::getLevel(level->m_levelID.value(), false)) data = full->m_levelString;
     }
+#endif
     if (data.empty()) return "Couldn't read this level's data.";
 
     if (data.starts_with("kS") || data.starts_with("kA")) {
@@ -478,7 +481,9 @@ GJGameLevel* saveAsNewLevel(GJGameLevel* level, std::string const& levelString, 
     auto copy = GameLevelManager::sharedState()->createNewLevel();
     if (!copy) return nullptr;
     copy->m_levelName = layout::copyLevelName(level->m_levelName, suffix);
-    copy->m_levelString = ZipUtils::compressString(levelString, false, 0);
+    // 2.2091 added a compression level argument (data, encrypt, level, key).
+    // 6 is zlib's default level.
+    copy->m_levelString = ZipUtils::compressString(levelString, false, 6, 0);
     copy->m_audioTrack = level->m_audioTrack;
     copy->m_songID = level->m_songID;
     copy->m_songIDs = level->m_songIDs;

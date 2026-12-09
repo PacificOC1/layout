@@ -1,3 +1,7 @@
+# v0.5.0
+- **Ported to GD 2.2091 and Geode 6.1.0** (same as Frame Window Counter v1.190 and Click Between Frames v1.5.1+). This version won't load on 2.2081; use v0.4.0 there.
+- No changes to the view or the copies. Needs Node IDs v1.24.1 or newer.
+
 # v0.4.0
 - **Hitbox copy**: **Save hitbox copy** in the LV popup saves "*name* hitbox": the layout copy with plain solid blocks merged into as few scaled blocks as cover the same hitboxes, so it has fewer objects. Meant to make Frame Window Counter counts faster, since each physics step costs more with more objects around the player.
 - Only ungrouped solid blocks with no special settings, a centred hitbox and a right-angle rotation are merged; everything else is copied as before. Hitbox sizes are read from the game's own objects.

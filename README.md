@@ -1,4 +1,4 @@
-# Layout View (Geode mod, GD 2.2081)
+# Layout View (Geode mod, GD 2.2091, Geode 6.1.0)
 
 Plays any level as a bare layout, and can save a layout copy as a new level.
 
@@ -108,7 +108,7 @@ The same copy rules apply as for layout copies: your own levels, main levels and
 
 - **Low detail copy, untested in-game too.** Particle data is edited by position (field 0 max particles, field 4 emission, from the 2.2 property list). With *Mark as High Detail*, whether GD's Low Detail Mode also skips marked shader triggers hasn't been checked. Objects whose sprite blends on its own, not through its colour channel, could in theory be merged as duplicates; none are known.
 - **Hitbox copy, untested in-game.** Not yet checked: that the hitbox sizes read from the game are right for every ID, that GD collides with long scaled blocks the same as with the blocks they replace, and how many objects it saves on real levels.
-- **Untested in-game.** It compiles cleanly against the 2.2081 Windows headers and the copy logic passes its unit tests, but it hasn't been run in GD yet.
+- **Untested in-game.** It compiles cleanly against the 2.2091 Windows headers (Geode 6.1.0) and the copy logic passes its unit tests, but it hasn't been run in GD yet.
 - **Level-specific visuals.** A few effects aren't covered: screen shake, the orb/pad ring effects, the player's own trail and particles, and the level-start effects.
 - **Changing *Hide No Touch* mid-level** won't re-show objects it already hid; re-open the level.
 - **Visual trigger IDs in copies.** Colour triggers are found by GD's own flag; the others are matched by object ID (32, 33, 1006, 1520, 1612, 1613, 1818, 1819, 2016, 2903, 2904-2924, 2999, 3010, 3015, 3021, 3029-3031, 3606, 3608, 3612, 3642; alpha and fade: 1007, 3009, 3014, 3020).
