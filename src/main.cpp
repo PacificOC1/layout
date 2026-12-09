@@ -492,7 +492,7 @@ GJGameLevel* saveAsNewLevel(GJGameLevel* level, std::string const& levelString, 
     std::string credit = creditPrefix + std::string(level->m_levelName);
     if (!std::string(level->m_creatorName).empty()) credit += " by " + std::string(level->m_creatorName);
     copy->m_levelDesc = utils::base64::encode(credit, utils::base64::Base64Variant::UrlWithPad);
-    LocalLevelManager::sharedState()->save();
+    LocalLevelManager::sharedState()->save(false); // 2.2091: false = save now, as 2.2081's save() did
     return copy;
 }
 
